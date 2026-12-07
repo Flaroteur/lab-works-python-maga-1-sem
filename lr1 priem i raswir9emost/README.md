@@ -84,4 +84,57 @@ Exit code: `0`, если ошибок нет; `1`, если есть хотя б
 
 ## Установка и запуск
 
-Инструкции появятся после создания каркаса пакета (Фаза 2 плана).
+**Установка.** Из корня репозитория:
+
+```powershell
+python -m pip install .
+```
+
+Для разработки (с dev-зависимостями, включая pytest):
+
+```powershell
+python -m pip install -e ".[dev]"
+```
+
+**Запуск CLI:**
+
+```powershell
+python -m lab1_intake.cli <путь_к_jsonl>
+```
+
+**Пример успешного импорта:**
+
+```powershell
+python -m lab1_intake.cli "tests\fixtures\valid.jsonl"
+```
+
+Вывод (JSON, exit 0):
+
+```json
+{
+  "accepted": ["s1", "s2"],
+  "duplicate": ["s1"],
+  "errors": []
+}
+```
+
+**Пример конфликтного импорта:**
+
+```powershell
+python -m lab1_intake.cli "tests\fixtures\invalid.jsonl"
+```
+
+Вывод (JSON, exit 1):
+
+```json
+{
+  "accepted": ["s1"],
+  "duplicate": [],
+  "errors": [
+    {"line": 1, "code": "format_error", "field": null, "message": "line 1: Expecting property name enclosed in double quotes: ..."},
+    {"line": 3, "code": "id_conflict", "field": "submission_id", "message": "same submission_id with different content"}
+  ]
+}
+```
+
+Пакет `lab1_intake`: src-layout, траектория **Python Core**, **основной** уровень. Углубление не выполняется: entry points, тайминг-декоратор, Pydantic, HTTP/ORM, ML/LLM-стабы, метаклассы и дескрипторы не добавляются.
