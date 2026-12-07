@@ -14,6 +14,7 @@ import uuid
 from concurrent.futures import (
     CancelledError as FutureCancelledError,
     ThreadPoolExecutor,
+    TimeoutError as _FutureTimeoutError,
 )
 from dataclasses import replace
 from datetime import datetime
@@ -27,6 +28,7 @@ from .adapter import SyncAnalyzerAdapter
 from .errors import IdempotencyConflictError
 from .models import AnalysisJob, JobResult, JobStatus
 from .queue import BoundedJobQueue
+from .repository import JobRepository
 
 _TERMINAL_STATUSES = frozenset(
     {JobStatus.succeeded, JobStatus.failed, JobStatus.cancelled, JobStatus.timeout}
@@ -41,7 +43,13 @@ _TRANSITIONS = {
 class Executor:
     """Исполняет поставленные задачи в пуле потоков с лимитами."""
 
-    def __init__(self, concurrency_limit: int, queue_limit: int, timeout: float) -> None:
+    def __init__(
+        self,
+        concurrency_limit: int,
+        queue_limit: int,
+        timeout: float,
+        repository: JobRepository | None = None,
+    ) -> None:
         self._queue = BoundedJobQueue(
             concurrency_limit=concurrency_limit, queue_limit=queue_limit
         )
@@ -52,6 +60,7 @@ class Executor:
         self._submissions: dict[str, object] = {}
         self._cancelled: set[str] = set()
         self._idempotency: dict[str, tuple[str, str, str, str]] = {}
+        self._repository = repository
         self._lock = threading.Lock()
         self._pool: ThreadPoolExecutor | None = None
 
@@ -82,6 +91,24 @@ class Executor:
         sub = self._to_submission(submission)
         submission_hash = hash_submission(sub)
         submission_id = sub.submission_id
+
+        # Идемпотентность между процессами: репозиторий уже может содержать
+        # задачу с таким ключом (сохранённую предыдущим процессом). Если нашли
+        # — возвращаем существующую задачу, не создавая дубль. Если репозитория
+        # нет (этап А, только in-memory), проверка идёт по _idempotency ниже.
+        if self._repository is not None:
+            existing = self._repository.find_by_idempotency_key(idempotency_key)
+            if existing is not None:
+                if (
+                    existing.submission_hash,
+                    existing.analyzer_id,
+                    existing.config_hash,
+                ) == (submission_hash, analyzer_id, config_hash):
+                    return existing
+                raise IdempotencyConflictError(
+                    f"ключ идемпотентности {idempotency_key!r} с другой нагрузкой"
+                )
+
         with self._lock:
             if idempotency_key in self._idempotency:
                 stored_hash, stored_analyzer, stored_config, job_id = self._idempotency[
@@ -118,6 +145,8 @@ class Executor:
                 config_hash,
                 job_id,
             )
+        if self._repository is not None:
+            self._repository.add(job, idempotency_key)
         return job
 
     def _to_submission(self, submission: object) -> Submission:
@@ -182,7 +211,7 @@ class Executor:
                     report=None,
                     error=None,
                 )
-            except TimeoutError:
+            except _FutureTimeoutError:
                 self._set_status(job_id, JobStatus.timeout)
                 result = JobResult(
                     job_id=job_id,
@@ -201,6 +230,8 @@ class Executor:
                 )
             else:
                 self._set_status(job_id, JobStatus.succeeded)
+                if self._repository is not None:
+                    self._repository.save_report(job_id, report)
                 result = JobResult(
                     job_id=job_id,
                     status=JobStatus.succeeded,
@@ -211,7 +242,7 @@ class Executor:
             results.append(result)
         return results
 
-    def _run_one(self, job) -> object:
+    def _run_one(self, job: AnalysisJob) -> object:
         job_id = job.job_id
         self._queue.acquire()
         try:
@@ -225,7 +256,7 @@ class Executor:
             analyzer = create(job.analyzer_id)
             adapter = SyncAnalyzerAdapter(analyzer)
             context = self._build_context(sub)
-            report = adapter.analyze(sub, context)
+            report = adapter.analyze(sub, context, timeout=self._timeout)
             if job_id in self._cancelled:
                 raise FutureCancelledError(f"задача {job_id} отменена после анализа")
             return report
@@ -258,11 +289,26 @@ class Executor:
         return True
 
     def status(self, job_id: str) -> JobStatus | None:
+        if self._repository is not None:
+            job = self._repository.get(job_id)
+            return job.status if job is not None else None
         with self._lock:
             job = self._jobs.get(job_id)
             return job.status if job is not None else None
 
     def report(self, job_id: str) -> JobResult | None:
+        if self._repository is not None:
+            saved_report = self._repository.get_report(job_id)
+            if saved_report is None:
+                return None
+            job = self._repository.get(job_id)
+            status = job.status if job is not None else JobStatus.succeeded
+            return JobResult(
+                job_id=job_id,
+                status=status,
+                report=saved_report,
+                error=None,
+            )
         with self._lock:
             return self._results.get(job_id)
 
@@ -293,3 +339,11 @@ class Executor:
         if error is not None:
             data["error"] = error
         self._jobs[job_id] = replace(job, **data)
+        if self._repository is not None:
+            self._repository.update_status(
+                job_id,
+                new_status,
+                started_at=data.get("started_at"),
+                finished_at=data.get("finished_at"),
+                error=data.get("error"),
+            )

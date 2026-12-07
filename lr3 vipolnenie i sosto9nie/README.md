@@ -130,11 +130,55 @@ python -m venv .venv-clean
 .\.venv-clean\Scripts\python -m pip install .
 .\.venv-clean\Scripts\python -c "import lab3_executor; print(lab3_executor.__version__)"  # 0.3.0
 
-# Прогон CLI (пример, подкоманды уточняются по реализации)
-python -m lab3_executor cli submit ...
-python -m lab3_executor cli status ...
-python -m lab3_executor cli report ...
+# CLI: submit / analyze / status / report (точка входа — ``python -m lab3_executor <подкоманда>``)
+# submit и analyze выполняются в рамках одного экземпляра ``Executor`` (одна сессия);
+# status / report читают состояние из ``--db`` и видны в новом процессе.
+python -m lab3_executor submit submissions.jsonl --db .lab3_jobs.db --analyzer-id length --config-hash cfg-v1 --idempotency-key demo-1 --concurrency-limit 3 --queue-limit 10 --timeout 5.0
+# -> {"jobs": [{"job_id": "...", "status": "pending"}]}
+python -m lab3_executor analyze --db .lab3_jobs.db --concurrency-limit 3 --queue-limit 10 --timeout 5.0
+python -m lab3_executor status <job_id> --db .lab3_jobs.db
+python -m lab3_executor report <job_id> --db .lab3_jobs.db
+# -> {"job_id": "...", "status": "succeeded"}   или   {"code": "not_found", "message": "..."}
+python -m lab3_executor measure --analyzer-id length --jobs 20 --concurrency-limit 3
 ```
+
+## Примеры импорта (CLI submit → JSON)
+
+Успешная постановка (статус ``pending``):
+```powershell
+python -m lab3_executor submit submissions.jsonl --db .lab3_jobs.db --analyzer-id length --config-hash cfg-v1 --idempotency-key key-1
+# -> {"jobs": [{"job_id": "...", "status": "pending"}]}
+```
+
+Повтор с тем же ``idempotency-key`` и той же нагрузкой → тот же job (идемпотентность):
+```powershell
+# -> тот же job_id, дубль не создаётся
+```
+
+Конфликт идемпотентности — тот же ключ, но другая нагрузка (другой ``submission_hash``/``analyzer_id``/``config_hash``):
+```powershell
+python -m lab3_executor submit other.jsonl --db .lab3_jobs.db --analyzer-id length --config-hash cfg-v2 --idempotency-key key-1
+# -> {"code": "idempotency_conflict", "message": "ключ идемпотентности 'key-1' с другой нагрузкой"}
+```
+
+Превышение ``queue_limit`` при постановке:
+```powershell
+# -> {"code": "queue_full", "message": "очередь переполнена"}
+```
+
+CLI выводит ошибки как JSON (поля ``code``/``message``), без traceback.
+
+## Измерения (wall time / throughput / число ошибок)
+
+Замеры для последовательного и конкурентного режима на одном наборе из 20 синтетических заданий (конкурентный режим: ``concurrency_limit=3``) снимаются скриптом ``src/lab3_executor/measure.py`` и публикуются в ``REPORT.md`` (§ «Измерения»).
+
+Измерено на текущем железе с анализаторами ЛР 1 (``length``, ``template``):
+- 20 заданий, ``concurrency_limit=3``, ``queue_limit=100``, тайм-аут 10 с.
+- Последовательно (``concurrency_limit=1``): wall time ≈ 0.008 с, throughput ≈ 2400–2500 зад./с, ошибок 0.
+- Конкурентно (``concurrency_limit=3``): wall time ≈ 0.008 с, throughput ≈ 2500–2600 зад./с, ошибок 0.
+- speedup ≈ 1.00–1.08 (задачи — микро-операции; накладные расходы пула потоков перекрывают выгоду параллелизма — ожидаемый результат, см. риск в PLAN-LR3.md §12).
+
+Точные числа зависят от анализатора и железа; см. ``REPORT.md`` и вывод ``python -m lab3_executor measure ...``.
 
 ## Известные ограничения
 

@@ -51,9 +51,9 @@ class BoundedJobQueue:
     def put(self, job) -> None:
         """Поставить задачу в очередь. `QueueFullError` при превышении `queue_limit`."""
         with self._lock:
-            if self._submitted >= self._queue_limit:
+            if len(self._jobs) >= self._queue_limit:
                 raise QueueFullError(
-                    f"очередь переполнена: поставлено {self._submitted}, лимит {self._queue_limit}"
+                    f"очередь переполнена: в очереди {len(self._jobs)}, лимит {self._queue_limit}"
                 )
             self._jobs.append(job)
             self._submitted += 1
@@ -63,14 +63,16 @@ class BoundedJobQueue:
         with self._lock:
             if not self._jobs:
                 raise IndexError("очередь пуста")
-            return self._jobs.popleft()
+            job = self._jobs.popleft()
+            self._submitted = max(0, self._submitted - 1)
+            return job
 
     def acquire(self, blocking: bool = True, timeout: float | None = None) -> bool:
         """Захватить слот семафора перед запуском задачи."""
         return self._semaphore.acquire(blocking=blocking, timeout=timeout)
 
     def task_done(self) -> None:
-        """Освободить слот семафора и уменьшить счётчик активных задач."""
+        """Освободить слот семафора и увеличить счётчик активных задач."""
         with self._lock:
-            self._active = max(0, self._active - 1)
+            self._active = min(self._concurrency_limit, self._active + 1)
         self._semaphore.release()

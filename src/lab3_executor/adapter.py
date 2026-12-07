@@ -10,7 +10,8 @@
 from __future__ import annotations
 
 import threading
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, TimeoutError as _FutureTimeoutError
+from typing import Any
 
 from .errors import AdapterError
 
@@ -20,21 +21,37 @@ class SyncAnalyzerAdapter:
 
     ``analyzer`` — любой объект с методом ``analyze(submission, context)``,
     например анализатор из реестра ЛР 1/2, полученный через ``create()``.
+
+    ``timeout`` — опциональный тайм-аут (секунды) на выполнение ``analyzer.analyze``.
+    Если ``None``, ожидание без限 (как раньше). При превышении тайм-аута
+    возбуждается ``AdapterError`` с кодом ``adapter_error``.
     """
 
-    def __init__(self, analyzer) -> None:
+    def __init__(self, analyzer: Any, timeout: float | None = None) -> None:
         self._analyzer = analyzer
+        self._timeout = timeout
 
-    def analyze(self, submission, context):
+    def analyze(
+        self, submission: Any, context: Any, timeout: float | None = None
+    ) -> Any:
         """Вызывает ``analyzer.analyze(submission, context)`` в ``ThreadPoolExecutor``.
 
-        Возвращает отчёт анализатора. Любое исключение анализатора оборачивается
-        в ``AdapterError`` с кодом ``adapter_error``.
+        ``timeout`` — тайм-аут (секунды) на этот вызов; если ``None``, используется
+        ``self._timeout`` (если и он ``None`` — без ограничения). Возвращает отчёт
+        анализатора. Любое исключение анализатора оборачивается в ``AdapterError``
+        с кодом ``adapter_error``. Превышение тайм-аута тоже оборачивается в
+        ``AdapterError``, поэтому вызывающий поток не остаётся заблокированным и
+        семафор очереди освобождается в ``finally``.
         """
+        effective_timeout = self._timeout if timeout is None else timeout
         with ThreadPoolExecutor() as pool:
             future = pool.submit(self._analyzer.analyze, submission, context)
             try:
-                return future.result()
+                return future.result(timeout=effective_timeout)
+            except _FutureTimeoutError as exc:  # noqa: BLE001
+                raise AdapterError(
+                    f"анализатор не уложился в тайм-аут {effective_timeout}s"
+                ) from exc
             except AdapterError:
                 raise
             except Exception as exc:  # noqa: BLE001 — оборачиваем любую ошибку анализатора

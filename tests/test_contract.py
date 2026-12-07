@@ -1,107 +1,162 @@
-"""Контрактные тесты сравнения сходства (шаг 7.6 плана ЛР 2).
+"""Контрактные тесты репозитория задач (шаг 7.7 плана ЛР 3).
 
-Параметризация по методам ["token", "ast"] и проверка общего контракта:
-типы score/similarity, диапазон evidence, неизменность CorpusEntry,
-derivation_relation/template_only — происхождение пары, а не вердикт.
+Один набор тестов для ``InMemoryJobRepository`` и ``SqliteJobRepository`` —
+оба реализуют ``JobRepository`` из ``repository.py``. Параметризация по
+бэкендам (memory + sqlite); для SQLite используется фикстура
+``temp_sqlite_db`` из ``conftest.py``.
+
+Только стандартная библиотека + pytest; тестовые фикстуры синтетические.
 """
 
 from __future__ import annotations
 
-from copy import deepcopy
-from datetime import datetime
+import time
 
 import pytest
 
-from lab2_similarity import CorpusEntry, Evidence, compare, compare_corpus
+from lab1_intake.models import AnalysisReport, Evidence
+from lab3_executor.errors import NotFoundError
+from lab3_executor.models import AnalysisJob, JobStatus
+from lab3_executor.repository_memory import InMemoryJobRepository
+from lab3_executor.repository_sqlite import SqliteJobRepository
 
-_TS = "2026-01-15T10:00:00+03:00"
 
-
-def _entry(
-    submission_id: str = "s1",
-    student_id: str = "student-1",
-    assignment_id: str = "lr2",
-    family_id: str = "f1",
-    text: str = "alpha\nbeta",
-    code: str = "x = 1\nprint(x)",
-    origin: str = "independent",
-) -> CorpusEntry:
-    """Синтетическая сдача одного задания (не мутируется compare)."""
-    return CorpusEntry(
-        submission_id=submission_id,
-        student_id=student_id,
-        assignment_id=assignment_id,
-        family_id=family_id,
-        text=text,
-        code=code,
-        origin=origin,
-        timestamp=datetime.fromisoformat(_TS),
+def _job(
+    job_id: str = "job-1",
+    submission_hash: str = "hash-a",
+    status: JobStatus = JobStatus.pending,
+) -> AnalysisJob:
+    """Синтетическая задача (не мутируется репозиторием)."""
+    return AnalysisJob(
+        job_id=job_id,
+        submission_id="sub-1",
+        submission_hash=submission_hash,
+        analyzer_id="length",
+        config_hash="cfg-1",
+        status=status,
+        attempt_no=0,
+        created_at=time.time(),
     )
 
 
-@pytest.mark.parametrize("method", ["token", "ast"])
-def test_contract_result_types(method: str) -> None:
-    """score/similarity — float или None; analyzer_id не пустая строка."""
-    a = _entry(submission_id="s1", code="x = 1\nprint(x)")
-    b = _entry(submission_id="s2", code="y = 2\nprint(y)")
-    result = compare(a, b, method=method)
-    assert isinstance(result.analyzer_id, str) and result.analyzer_id
-    assert result.score is None or isinstance(result.score, float)
-    assert result.similarity is None or isinstance(result.similarity, float)
+def _report() -> AnalysisReport:
+    """Синтетический отчёт анализатора."""
+    return AnalysisReport(
+        analyzer_id="length",
+        analyzer_version="1.0",
+        score=0.5,
+        rubric_feedback="ok",
+        similarity=None,
+        evidence=[Evidence(field="text", start=0, end=5)],
+    )
 
 
-@pytest.mark.parametrize("method", ["token", "ast"])
-def test_evidence_in_range(method: str) -> None:
-    """Для каждой Evidence: 1 <= start <= end <= len(code.splitlines())."""
-    code_b = "y = 2\nprint(y)\nz = 3"
-    a = _entry(submission_id="s1", code="x = 1\nprint(x)")
-    b = _entry(submission_id="s2", code=code_b)
-    result = compare(a, b, method=method)
-    lines = len(code_b.splitlines())
-    if lines:
-        for ev in result.evidence:
-            assert isinstance(ev, Evidence)
-            assert 1 <= ev.start <= ev.end <= lines
+@pytest.fixture(params=["memory", "sqlite"])
+def repository(request, temp_sqlite_db):
+    """Репозиторий по параметру: in-memory или SQLite (временный ``.db``)."""
+    if request.param == "memory":
+        repo = InMemoryJobRepository()
     else:
-        assert result.evidence == []
+        repo = SqliteJobRepository(temp_sqlite_db)
+    yield repo
+    if request.param == "sqlite":
+        repo.close()
 
 
-@pytest.mark.parametrize("method", ["token", "ast"])
-def test_entry_unchanged(method: str) -> None:
-    """deepcopy(entry) до и после compare — равны (вход не мутировал)."""
-    a = _entry(submission_id="s1", code="x = 1\nprint(x)")
-    b = _entry(submission_id="s2", code="y = 2\nprint(y)")
-    before_a, before_b = deepcopy(a), deepcopy(b)
-    compare(a, b, method=method)
-    assert a == before_a
-    assert b == before_b
+def _stored_report(repo, job_id: str):
+    """Прочитать сохранённый отчёт из внутреннего хранилища репозитория.
+
+    Публичного геттера отчёта в ``JobRepository`` нет; доступ нужен только
+    для проверки факта сохранения (отчёт не None).
+
+    shortcut: нет публичного геттера отчёта в интерфейсе, поэтому читается
+    внутреннее хранилище; достаточно для проверки факта сохранения.
+    """
+    if isinstance(repo, InMemoryJobRepository):
+        return repo._reports.get(job_id)
+    row = repo._conn.execute(
+        "SELECT 1 FROM reports WHERE job_id = ?", (job_id,)
+    ).fetchone()
+    return row
 
 
-@pytest.mark.parametrize("method", ["token", "ast"])
-def test_derivation_template_are_origin_not_verdict(method: str) -> None:
-    """derivation_relation и template_only — bool (происхождение пары), не вердикт."""
-    entries = [
-        _entry(submission_id="s1", assignment_id="lr2"),
-        _entry(submission_id="s2", assignment_id="lr2"),
-    ]
-    pairs = compare_corpus(entries, method=method)
-    assert len(pairs) == 1
-    for p in pairs:
-        assert isinstance(p.derivation_relation, bool)
-        assert isinstance(p.template_only, bool)
+def test_add_and_get(repository):
+    """Добавление job и получение по job_id — все поля совпадают."""
+    job = _job()
+    repository.add(job)
+    got = repository.get(job.job_id)
+    assert got == job
+    assert got.submission_id == job.submission_id
+    assert got.submission_hash == job.submission_hash
+    assert got.analyzer_id == job.analyzer_id
+    assert got.config_hash == job.config_hash
+    assert got.status == JobStatus.pending
+    assert repository.get("missing") is None
 
 
-@pytest.mark.parametrize("method", ["token", "ast"])
-def test_score_none_vs_zero(method: str) -> None:
-    """Пустые/недоступные признаки → score is None, не 0.0."""
-    if method == "token":
-        code_a = code_b = ""  # пустые n-граммы → empty_features → None
-    else:
-        # ast.parse("") успешен (1.0); синтаксически неверный код → None.
-        code_a = code_b = "x ="
-    a = _entry(submission_id="s1", code=code_a)
-    b = _entry(submission_id="s2", code=code_b)
-    result = compare(a, b, method=method)
-    assert result.score is None
-    assert result.score != 0.0
-    assert result.similarity is None
+def test_list_all(repository):
+    """Добавление нескольких job — list_all возвращает все."""
+    repository.add(_job("job-1", "hash-a"))
+    repository.add(_job("job-2", "hash-b"))
+    repository.add(_job("job-3", "hash-c"))
+    assert {job.job_id for job in repository.list_all()} == {
+        "job-1",
+        "job-2",
+        "job-3",
+    }
+
+
+def test_update_status(repository):
+    """Переход pending -> running -> succeeded/failed с отслеживанием времени."""
+    repository.add(_job())
+    started = time.time()
+    repository.update_status("job-1", JobStatus.running, started_at=started)
+    job = repository.get("job-1")
+    assert job.status == JobStatus.running
+    assert job.started_at == started
+
+    finished = time.time()
+    repository.update_status("job-1", JobStatus.succeeded, finished_at=finished)
+    job = repository.get("job-1")
+    assert job.status == JobStatus.succeeded
+    assert job.finished_at == finished
+    assert job.started_at == started  # ранее заданное не затерто
+    assert job.error is None
+
+    # альтернативная ветка: pending -> failed
+    repository.add(_job("job-fail", status=JobStatus.pending))
+    repository.update_status("job-fail", JobStatus.failed, error=" boom")
+    fail_job = repository.get("job-fail")
+    assert fail_job.status == JobStatus.failed
+    assert fail_job.error == " boom"
+
+
+def test_save_report(repository):
+    """Сохранение AnalysisReport — задача становится succeeded, отчёт доступен."""
+    repository.add(_job())
+    repository.update_status("job-1", JobStatus.running, started_at=time.time())
+    report = _report()
+    repository.save_report("job-1", report)
+    job = repository.get("job-1")
+    assert job.status == JobStatus.succeeded
+    assert job.finished_at is not None
+    assert _stored_report(repository, "job-1") is not None
+
+
+def test_atomic_write_succeeded_with_report(repository):
+    """После save_report задача в статусе succeeded и отчёт не None (атомарность)."""
+    repository.add(_job())
+    repository.save_report("job-1", _report())
+    job = repository.get("job-1")
+    assert job.status == JobStatus.succeeded
+    assert job.finished_at is not None
+    assert _stored_report(repository, "job-1") is not None
+
+
+def test_not_found(repository):
+    """Операции над несуществующим job -> NotFoundError (get -> None)."""
+    assert repository.get("missing") is None
+    with pytest.raises(NotFoundError):
+        repository.update_status("missing", JobStatus.failed)
+    with pytest.raises(NotFoundError):
+        repository.save_report("missing", _report())
