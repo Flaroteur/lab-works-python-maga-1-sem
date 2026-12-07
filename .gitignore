@@ -26,6 +26,10 @@ dist/
 htmlcov/
 .tox/
 
+# Базы данных SQLite
+*.db
+*.sqlite
+
 # Секреты — никогда не коммитить
 .env
 .env.*

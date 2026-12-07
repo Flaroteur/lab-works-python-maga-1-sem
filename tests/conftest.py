@@ -1,6 +1,7 @@
 """Фикстуры ЛР 1 и ЛР 2: обычные словари, без импортов из пакетов."""
 
 import json
+import threading
 
 import pytest
 
@@ -98,3 +99,62 @@ def tuning_set():
 @pytest.fixture
 def eval_set():
     return [_base_entry()]
+
+
+# ==== Фикстуры ЛР 3 (каркас Фазы 2) ====================================
+
+@pytest.fixture
+def job_factory():
+    """Фабрика синтетических AnalysisJob (импорт пакета отложён до вызова)."""
+
+    def _make(**overrides):
+        from lab3_executor.models import AnalysisJob, JobStatus
+
+        data = {
+            "job_id": "job-1",
+            "submission_id": "sub-1",
+            "submission_hash": "hash-a",
+            "analyzer_id": "length",
+            "config_hash": "cfg-1",
+            "status": JobStatus.pending,
+            "attempt_no": 0,
+        }
+        data.update(overrides)
+        return AnalysisJob(**data)
+
+    return _make
+
+
+@pytest.fixture
+def slow_adapter():
+    """Тестовый адаптер, задерживающий analyse на событии (без случайного sleep)."""
+
+    class _SlowAdapter:
+        def __init__(self) -> None:
+            self.started = threading.Event()
+            self.release = threading.Event()
+            self.calls = 0
+
+        def analyze(self, submission, context):
+            self.calls += 1
+            self.started.set()
+            self.release.wait()
+            return None
+
+    return _SlowAdapter()
+
+
+@pytest.fixture
+def temp_sqlite_db(tmp_path):
+    """Путь к временному файлу SQLite (БД открывается при первом использовании)."""
+    return tmp_path / "executor.db"
+
+
+@pytest.fixture
+def queue_limits():
+    """Фабрика лимитов очереди: queue_limits(concurrency=3, queue=10) -> dict."""
+
+    def _limits(concurrency: int = 3, queue: int = 10) -> dict:
+        return {"concurrency": concurrency, "queue": queue}
+
+    return _limits
