@@ -21,6 +21,8 @@ class JsonlStream:
 
     def __init__(self, path: str | Path) -> None:
         self._path = Path(path)
+        if ".." in self._path.parts or self._path.is_absolute():
+            raise ValueError(f"недопустимый путь к JSONL-файлу: {path!r}")
         self.errors: list[dict[str, Any]] = []
 
     def __iter__(self) -> Iterator[Submission]:

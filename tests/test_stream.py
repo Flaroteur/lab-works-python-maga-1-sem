@@ -35,7 +35,7 @@ def _write_jsonl(path: Path, records: list[dict]) -> None:
     )
 
 
-def test_lazy_read(tmp_path: Path) -> None:
+def test_lazy_read(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Итератор читает файл построчно, не загружая его целиком за один вызов."""
     path = tmp_path / "lazy.jsonl"
     records = [_record(submission_id=f"s{i}") for i in range(10)]
@@ -43,8 +43,9 @@ def test_lazy_read(tmp_path: Path) -> None:
 
     data = path.read_text(encoding="utf-8")
     handle = mock.mock_open(read_data=data).return_value
+    monkeypatch.chdir(tmp_path)
     with mock.patch("builtins.open", return_value=handle):
-        stream = JsonlStream(path)
+        stream = JsonlStream(path.name)
         iterator = iter(stream)
         first = next(iterator)
 
@@ -54,7 +55,7 @@ def test_lazy_read(tmp_path: Path) -> None:
     assert handle.readline.call_count == 1
 
 
-def test_bad_line_continues(tmp_path: Path) -> None:
+def test_bad_line_continues(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     """Битая JSON-строка и строка с ошибкой схемы не ломают итератор."""
     path = tmp_path / "mixed.jsonl"
     good = _record(submission_id="s3")
@@ -65,7 +66,8 @@ def test_bad_line_continues(tmp_path: Path) -> None:
     ]
     path.write_text("\n".join(lines) + "\n", encoding="utf-8")
 
-    stream = JsonlStream(path)
+    monkeypatch.chdir(tmp_path)
+    stream = JsonlStream(path.name)
     submissions = list(stream)
 
     assert len(submissions) == 1

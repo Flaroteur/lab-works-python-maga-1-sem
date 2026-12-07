@@ -6,7 +6,7 @@
 
 from __future__ import annotations
 
-from lab2_similarity.features import jaccard
+from lab2_similarity.features import _NGRAM_CACHE, cached_ngrams, jaccard
 
 
 def test_jaccard_identical() -> None:
@@ -27,3 +27,15 @@ def test_jaccard_empty_union() -> None:
 def test_jaccard_partial() -> None:
     """Частичное пересечение → корректное дробное значение."""
     assert jaccard({"a", "b", "c"}, {"b", "c", "d"}) == 2 / 4
+
+
+def test_ngrams_cache() -> None:
+    """cached_ngrams с одинаковым кодом возвращает тот же объект из _NGRAM_CACHE."""
+    code = "def f(x):\n    return x + 1\n"
+    first = cached_ngrams(code, 3)
+    assert cached_ngrams(code, 3) is first  # кэш отдаёт сохранённое множество
+    assert (code, 3) in _NGRAM_CACHE
+
+    # другой n — отдельная запись кэша, другой объект
+    assert cached_ngrams(code, 4) is not first
+    assert (code, 4) in _NGRAM_CACHE

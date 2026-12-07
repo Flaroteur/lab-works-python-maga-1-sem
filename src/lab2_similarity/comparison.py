@@ -9,9 +9,8 @@ from .errors import (
     SimilarityError,
     UnknownMethodError,
 )
-from .features import jaccard, ngrams
+from .features import jaccard, cached_ngrams
 from .models import CorpusEntry, Evidence, PairComparison, SimilarityResult
-from .tokenizer import tokenize_source
 
 ANALYZER_ID = "lab2_similarity.comparison"
 ANALYZER_VERSION = "0.2.0"
@@ -25,8 +24,11 @@ _METHODS = {
 
 
 def token_similarity(code_a: str, code_b: str) -> float | None:
-    """Jaccard по токенным 3-граммам; None при пустом объединении (empty_features)."""
-    return jaccard(ngrams(tokenize_source(code_a)), ngrams(tokenize_source(code_b)))
+    """Jaccard по токенным 3-граммам; None при пустом объединении (empty_features).
+
+    Использует кэшированные n-граммы по коду: повторный код не перетокенизируется.
+    """
+    return jaccard(cached_ngrams(code_a), cached_ngrams(code_b))
 
 
 _METHODS["token"] = token_similarity

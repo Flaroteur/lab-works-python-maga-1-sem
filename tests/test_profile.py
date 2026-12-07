@@ -1,9 +1,23 @@
-"""Смок-тест модуля profile: просто импорт."""
+"""Тест модуля profile: профиль отрабатывает без ошибок."""
 
-import lab2_similarity.profile  # noqa: F401
+from lab2_similarity.profile import profile
 
 
-def test_profile_module_imports() -> None:
-    import lab2_similarity.profile
-
-    assert lab2_similarity.profile is not None
+def test_profile_runs() -> None:
+    result = profile(count=100, runs=2)
+    expected_keys = {
+        "count",
+        "runs",
+        "seed",
+        "wall_times",
+        "median_wall",
+        "mean_wall",
+        "peak_memory",
+    }
+    assert set(result) == expected_keys
+    assert result["count"] == 100
+    assert result["runs"] == 2
+    assert len(result["wall_times"]) == 2
+    assert result["median_wall"] >= 0
+    assert result["mean_wall"] >= 0
+    assert result["peak_memory"] >= 0
