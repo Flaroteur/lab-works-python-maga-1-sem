@@ -32,3 +32,9 @@ class ConflictError(IntakeError):
 
     def __init__(self, message: str) -> None:
         super().__init__(message, "submission_id")
+class AnalyzerError(IntakeError):
+    code = "analyzer_error"
+
+    def __init__(self, analyzer_id: str, message: str) -> None:
+        self.analyzer_id = analyzer_id
+        super().__init__(message, field=analyzer_id)

@@ -4,9 +4,10 @@ from dataclasses import dataclass
 from typing import Any, Iterable, Literal
 
 from .errors import ConflictError, IntakeError
-from .models import Submission
+from .models import AnalysisContext, AnalysisReport, Submission
 from .parsing import parse_line
 from .repository import InMemoryRepository
+from .registry import AnalyzerError, create
 from .validation import validate_record
 
 
@@ -22,6 +23,12 @@ class ImportReport:
     accepted: list[str]
     duplicate: list[str]
     errors: list[dict[str, Any]]
+
+
+@dataclass(frozen=True)
+class AnalyzeResult:
+    report: AnalysisReport | None
+    error: AnalyzerError | None
 
 
 class IntakeService:
@@ -73,3 +80,20 @@ class IntakeService:
                     }
                 )
         return ImportReport(accepted=accepted, duplicate=duplicate, errors=errors)
+
+    def analyze(
+        self,
+        submissions: Iterable[Submission],
+        context: AnalysisContext,
+        analyzer_id: str,
+    ) -> list[AnalyzeResult]:
+        analyzer = create(analyzer_id)
+        results: list[AnalyzeResult] = []
+        for submission in submissions:
+            try:
+                report = analyzer.analyze(submission, context)
+            except AnalyzerError as exc:
+                results.append(AnalyzeResult(report=None, error=exc))
+            else:
+                results.append(AnalyzeResult(report=report, error=None))
+        return results
