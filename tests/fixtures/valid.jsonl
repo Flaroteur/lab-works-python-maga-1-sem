@@ -1,0 +1,3 @@
+{"submission_id": "s1", "student_id": "student-1", "assignment_id": "lr1", "timestamp": "2026-01-15T10:00:00+03:00", "text": "alpha\n\nbeta", "code": "x = 1\n\nprint(x)", "ai_declaration": {"used": false, "description": null}}
+{"submission_id": "s1", "student_id": "student-1", "assignment_id": "lr1", "timestamp": "2026-01-15T11:00:00+03:00", "text": "alpha\n\nbeta", "code": "x = 1\n\nprint(x)", "ai_declaration": {"used": false, "description": null}}
+{"submission_id": "s2", "student_id": "student-1", "assignment_id": "lr1", "timestamp": "2026-01-15T12:00:00+03:00", "text": "alpha\n\nbeta", "code": "x = 1\n\nprint(x)", "ai_declaration": {"used": false, "description": null}}
