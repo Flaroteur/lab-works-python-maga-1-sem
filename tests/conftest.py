@@ -285,3 +285,11 @@ def lab4_submission_factory():
         return Submission(**data)
 
     return _make
+
+
+@pytest.fixture
+def lab4_sqlite_repo(lab4_temp_db):
+    """Репозиторий релиза на временном файле SQLite (шаг 7.1)."""
+    from lab4_release.repository_sqlite import SqliteReleaseRepository
+
+    return SqliteReleaseRepository(lab4_temp_db)

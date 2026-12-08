@@ -62,3 +62,61 @@ def test_measure_runs():
     assert result["concurrent_throughput"] > 0
     assert result["sequential_errors"] == 0
     assert result["concurrent_errors"] == 0
+
+
+# ==== Тесты ЛР 4 (шаг 7.5) ====
+
+from datetime import datetime, timezone
+
+from lab1_intake.models import AiDeclaration, Submission
+from lab4_release.measure import compare_modes, measure_run, synthetic_submissions
+
+
+def test_synthetic_submissions_deterministic():
+    """Синтетические сдачи детерминированы: одинаковый count даёт одинаковый список."""
+    first = synthetic_submissions(24)
+    second = synthetic_submissions(24)
+    assert len(first) == 24
+    assert [(s.submission_id, s.student_id) for s in first] == [
+        (s.submission_id, s.student_id) for s in second
+    ]
+    assert all(s.ai_declaration == AiDeclaration(used=False, description=None) for s in first)
+    assert all(
+        s.timestamp == datetime(2026, 1, 15, 10, 0, tzinfo=timezone.utc) for s in first
+    )
+    assert {s.submission_id for s in first} == {f"s-{i:03d}" for i in range(1, 25)}
+    assert all(s.assignment_id == "lr4" for s in first)
+
+
+def test_measure_compare_modes():
+    """compare_modes на 24 сдачах: оба режима, ключи замеров, ошибок нет."""
+    submissions = synthetic_submissions(24)
+    result = compare_modes(submissions, analyzer_id="length", workers=3)
+    assert set(result) == {"sequential", "concurrent"}
+    for mode_result in result.values():
+        assert set(mode_result) == {
+            "mode",
+            "total",
+            "succeeded",
+            "errors",
+            "wall_ms",
+            "throughput_per_s",
+        }
+        assert mode_result["total"] == 24
+        assert mode_result["errors"] == 0
+        assert mode_result["succeeded"] == 24
+        assert mode_result["wall_ms"] >= 0
+        assert mode_result["throughput_per_s"] >= 0
+    assert result["sequential"]["mode"] == "sequential"
+    assert result["concurrent"]["mode"] == "concurrent"
+
+
+def test_measure_collects_errors():
+    """Неизвестный analyzer_id собирает ошибки, не прерывая замер."""
+    submissions = synthetic_submissions(6)
+    result = measure_run(submissions, analyzer_id="unknown-analyzer", mode="sequential")
+    assert result["total"] == 6
+    assert result["errors"] == 6
+    assert result["succeeded"] == 0
+    assert result["wall_ms"] >= 0
+    assert result["throughput_per_s"] >= 0

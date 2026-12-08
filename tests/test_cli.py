@@ -167,3 +167,315 @@ def test_status_after_restart(tmp_path, temp_sqlite_db, capsys: pytest.CaptureFi
     assert result is not None
     assert result.report is not None
     assert result.report.analyzer_id == "cli-stub"
+
+
+# ==== Тесты ЛР 4 (шаг 7.2) ====
+
+import inspect
+import time
+
+from lab3_executor.models import AnalysisJob
+from lab4_release.cli import main
+from lab4_release.models import JobAttempt
+
+
+def _lr4_record(submission_id="s-lr4", **overrides):
+    record = {
+        "submission_id": submission_id,
+        "student_id": "student-1",
+        "assignment_id": "lr1",
+        "timestamp": "2026-01-15T10:00:00+03:00",
+        "text": "alpha\n\nbeta",
+        "code": "x = 1\n\nprint(x)",
+        "ai_declaration": {"used": False, "description": None},
+    }
+    record.update(overrides)
+    return record
+
+
+def _write_lr4_jsonl(tmp_path, records, name="submissions.jsonl"):
+    path = tmp_path / name
+    path.write_text(
+        "".join(json.dumps(record, ensure_ascii=False) + "\n" for record in records),
+        encoding="utf-8",
+    )
+    return path
+
+
+def test_submit(tmp_path, lab4_temp_db, capsys: pytest.CaptureFixture[str]):
+    path = _write_lr4_jsonl(tmp_path, [_lr4_record("s1"), _lr4_record("s2")])
+    code = main(
+        [
+            "submit",
+            str(path),
+            "--db",
+            str(lab4_temp_db),
+            "--analyzer-id",
+            "length",
+            "--config-hash",
+            "cfg",
+            "--idempotency-key",
+            "demo",
+        ]
+    )
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert set(data) == {"jobs"}
+    assert len(data["jobs"]) == 2
+    assert {job["job_id"] for job in data["jobs"]} == {"s1", "s2"}
+    assert all(job["status"] == JobStatus.pending.value for job in data["jobs"])
+
+
+def test_analyze_and_report(tmp_path, lab4_temp_db, capsys: pytest.CaptureFixture[str]):
+    path = _write_lr4_jsonl(tmp_path, [_lr4_record("s1")])
+    assert (
+        main(
+            [
+                "submit",
+                str(path),
+                "--db",
+                str(lab4_temp_db),
+                "--analyzer-id",
+                "length",
+                "--config-hash",
+                "cfg",
+                "--idempotency-key",
+                "demo",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert (
+        main(
+            [
+                "analyze",
+                str(path),
+                "--db",
+                str(lab4_temp_db),
+                "--analyzer-id",
+                "length",
+            ]
+        )
+        == 0
+    )
+    summary = json.loads(capsys.readouterr().out)
+    assert summary["by_status"]["succeeded"] == 1
+    assert summary["total_retries"] == 0
+    assert main(["report", "s1", "--db", str(lab4_temp_db)]) == 0
+    report = json.loads(capsys.readouterr().out)
+    assert report["analyzer_id"] == "length"
+    assert report["rubric_feedback"]
+    assert main(["status", "s1", "--db", str(lab4_temp_db)]) == 0
+    status = json.loads(capsys.readouterr().out)
+    assert status["status"] == JobStatus.succeeded.value
+
+
+def test_teacher_decision_rationale_required(
+    tmp_path, lab4_temp_db, capsys: pytest.CaptureFixture[str]
+):
+    path = _write_lr4_jsonl(tmp_path, [_lr4_record("s1")])
+    assert (
+        main(
+            [
+                "submit",
+                str(path),
+                "--db",
+                str(lab4_temp_db),
+                "--analyzer-id",
+                "length",
+                "--config-hash",
+                "cfg",
+                "--idempotency-key",
+                "demo",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "analyze",
+                str(path),
+                "--db",
+                str(lab4_temp_db),
+                "--analyzer-id",
+                "length",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    # policy_violation без --rationale -> ValueError -> JSON-ошибка, exit 1
+    code = main(
+        [
+            "teacher-decision",
+            "--report-id",
+            "s1",
+            "--teacher-id",
+            "t-1",
+            "--outcome",
+            "policy_violation",
+            "--db",
+            str(lab4_temp_db),
+        ]
+    )
+    assert code == 1
+    err = json.loads(capsys.readouterr().err)
+    assert err["code"] == "error"
+    assert "message" in err and "rationale" in err["message"]
+
+
+def test_teacher_decision_history(
+    tmp_path, lab4_temp_db, capsys: pytest.CaptureFixture[str], lab4_sqlite_repo
+):
+    assert (
+        main(
+            [
+                "teacher-decision",
+                "--report-id",
+                "r-1",
+                "--teacher-id",
+                "t-1",
+                "--outcome",
+                "no_issue",
+                "--rationale",
+                "ok",
+                "--db",
+                str(lab4_temp_db),
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "teacher-decision",
+                "--report-id",
+                "r-1",
+                "--teacher-id",
+                "t-2",
+                "--outcome",
+                "needs_clarification",
+                "--rationale",
+                "неясно",
+                "--db",
+                str(lab4_temp_db),
+            ]
+        )
+        == 0
+    )
+    decisions = lab4_sqlite_repo.list_decisions("r-1")
+    assert len(decisions) == 2
+    assert {d.outcome for d in decisions} == {"no_issue", "needs_clarification"}
+
+
+def test_resume(
+    tmp_path, lab4_temp_db, capsys: pytest.CaptureFixture[str], lab4_sqlite_repo
+):
+    job = AnalysisJob(
+        job_id="job-resume",
+        submission_id="s1",
+        submission_hash="hash-a",
+        analyzer_id="length",
+        config_hash="cfg",
+        status=JobStatus.running,
+        attempt_no=1,
+        created_at=time.time(),
+    )
+    lab4_sqlite_repo.add(job)
+    attempt = JobAttempt(
+        attempt_id="att-1",
+        job_id="job-resume",
+        attempt_no=1,
+        status=JobStatus.running,
+        started_at=time.time(),
+        finished_at=None,
+        duration_ms=0,
+        error_code=None,
+        analyzer_version=None,
+        correlation_id="corr-1",
+    )
+    lab4_sqlite_repo.add_attempt(attempt)
+    code = main(["resume", "--policy", "retry", "--db", str(lab4_temp_db)])
+    assert code == 0
+    data = json.loads(capsys.readouterr().out)
+    assert len(data["recovered"]) == 1
+    assert data["recovered"][0]["job_id"] == "job-resume"
+    attempts = lab4_sqlite_repo.list_attempts()
+    retries = [a for a in attempts if a.attempt_id != "att-1"]
+    assert len(retries) == 1
+    assert retries[0].status == JobStatus.pending
+    assert retries[0].attempt_no == 2
+
+
+def test_backup_restore_cli(
+    tmp_path, lab4_temp_db, capsys: pytest.CaptureFixture[str], lab4_sqlite_repo
+):
+    path = _write_lr4_jsonl(tmp_path, [_lr4_record("s1")])
+    assert (
+        main(
+            [
+                "submit",
+                str(path),
+                "--db",
+                str(lab4_temp_db),
+                "--analyzer-id",
+                "length",
+                "--config-hash",
+                "cfg",
+                "--idempotency-key",
+                "demo",
+            ]
+        )
+        == 0
+    )
+    backup_path = tmp_path / "release.bak.db"
+    assert main(["backup", "--backup-path", str(backup_path), "--db", str(lab4_temp_db)]) == 0
+    assert backup_path.is_file()
+    lab4_temp_db.unlink()
+    assert main(["restore", "--backup-path", str(backup_path), "--db", str(lab4_temp_db)]) == 0
+    assert lab4_sqlite_repo.get("s1") is not None
+    assert lab4_sqlite_repo.get("s1").status == JobStatus.pending
+
+
+def test_analyzer_no_teacher_decision(
+    tmp_path, lab4_temp_db, capsys: pytest.CaptureFixture[str], lab4_sqlite_repo
+):
+    from lab4_release import cli as cli_module
+
+    path = _write_lr4_jsonl(tmp_path, [_lr4_record("s1")])
+    assert (
+        main(
+            [
+                "submit",
+                str(path),
+                "--db",
+                str(lab4_temp_db),
+                "--analyzer-id",
+                "length",
+                "--config-hash",
+                "cfg",
+                "--idempotency-key",
+                "demo",
+            ]
+        )
+        == 0
+    )
+    assert (
+        main(
+            [
+                "analyze",
+                str(path),
+                "--db",
+                str(lab4_temp_db),
+                "--analyzer-id",
+                "length",
+            ]
+        )
+        == 0
+    )
+    capsys.readouterr()
+    assert lab4_sqlite_repo.list_decisions("s1") == []
+    assert lab4_sqlite_repo.list_decisions("any") == []
+    assert "create_decision" not in inspect.getsource(cli_module.cmd_analyze)

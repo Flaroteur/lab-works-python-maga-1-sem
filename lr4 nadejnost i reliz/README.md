@@ -4,7 +4,7 @@
 
 Углубление (совместимость plugin API между версиями, миграция данных, durable очередь, outbox, canary-оценка) не выполняется. Рантайм-зависимости — только stdlib; pytest используется как dev-зависимость.
 
-Документ фиксирует контракт и допущения до написания кода (Фаза 1) и содержит заготовки разделов, которые будут заполнены на Фазах 3–5.
+Документ фиксирует контракт и допущения до написания кода (Фаза 1) и содержит заполненные разделы установки, CLI, plugin API, backup/restore и ограничений.
 
 ## Переиспользование ЛР 1–3
 
@@ -43,22 +43,135 @@
 
 ## Установка
 
-Заполняется на шаге 7.6 (сборка wheel и установка в `.venv-clean`). Предварительно: `python -m pip install -e ".[dev]"`.
+### Установка из исходников (режим разработки)
+
+```powershell
+python -m pip install -e ".[dev]"
+```
+
+### Сборка wheel и установка в чистое окружение (релиз)
+
+```powershell
+python -m build --wheel
+# → dist\lab1_intake-0.1.0-py3-none-any.whl (69 183 байт; содержит lab4_release 0.4.0)
+
+python -m venv --clear .venv-clean
+.\.venv-clean\Scripts\python -m pip install dist\lab1_intake-0.1.0-py3-none-any.whl
+# → Successfully installed lab1-intake-0.1.0
+```
+
+Имя дистрибутива — `lab1_intake-0.1.0` (одна корневая сборка `lab1-intake` с четырьмя пакетами под `src/`, см. DG-2 плана), а не `lab4_release-0.4.0`.
+
+**Обход проблемы с TLS:** в этой среде `pip install build` может падать с
+`Could not find a suitable TLS CA certificate bundle, invalid path: C:\Program Files\PostgreSQL\16\ssl\certs\ca-bundle.crt`
+из-за переменной окружения `CURL_CA_BUNDLE`. Перед pip-командами выполните:
+
+```powershell
+Remove-Item Env:CURL_CA_BUNDLE
+```
+
+Переменная не хранится в репозитории.
+
+Проверка: из каталога ВНЕ репозитория `python -c "import lab4_release; print(lab4_release.__version__)"` → `0.4.0`; версии при импорте: `0.1.0 0.2.0 0.3.0 0.4.0`.
 
 ## CLI
 
-Заполняется после шага 7.2. Планируемые подкоманды: `submit`, `analyze`, `status`, `report`, `teacher-decision`, `backup`, `restore`, `resume`.
+Все команды запускаются из корня репозитория:
+
+```powershell
+python -m lab4_release cli <подкоманда> [аргументы]
+```
+
+Токен `cli` опционален (`main` отбрасывает ведущий `cli`). Путь к БД по умолчанию: `.lab4_release.db` (флаг `--db`).
+
+| Подкоманда | Флаги | Назначение |
+|---|---|---|
+| `submit` | `path`, `--analyzer-id`, `--config-hash`, `--idempotency-key`, `--db` | поставить сдачи из JSONL в очередь (статус `pending`) |
+| `analyze` | `path`, `--analyzer-id`, `--db` | проанализировать сдачи и сохранить отчёты |
+| `status` | `job_id`, `--db` | вывести статус задания по `job_id` |
+| `report` | `job_id`, `--db` | вывести отчёт задания или ошибку `not_found` |
+| `teacher-decision` | `--report-id`, `--teacher-id`, `--outcome` (`no_issue` | `needs_clarification` | `policy_violation`), `--rationale`, `--db` | сохранить решение преподавателя по отчёту |
+| `backup` | `--backup-path`, `--db` | скопировать файл SQLite-хранилища |
+| `restore` | `--backup-path`, `--db` | восстановить файл из копии с `PRAGMA integrity_check` |
+| `resume` | `--policy` (`retry` | `fail`), `--db` | восстановить незавершённые попытки по политике |
+
+Примеры команд и JSON-вывода (реальный прогон):
+
+```powershell
+python -m lab4_release cli submit tests\fixtures\valid.jsonl --db <tmp> --analyzer-id length --config-hash cfg --idempotency-key demo
+# → {"jobs": [{"job_id": "s1", "status": "pending"}, {"job_id": "s1", "status": "pending"}, {"job_id": "s2", "status": "pending"}]}
+
+python -m lab4_release cli analyze tests\fixtures\valid.jsonl --db <tmp> --analyzer-id length
+# stderr: JSON-логи attempt_started / attempt_finished с полями
+# correlation_id, job_id, attempt_no, status, duration_ms, error_code, analyzer_version
+# stdout: {"by_status": {"succeeded": 3}, "total_retries": 1}
+
+python -m lab4_release cli report s1 --db <tmp>
+# → {"analyzer_id": "length", "analyzer_version": "1.0.0", ...} (score null, evidence с 1-based строками)
+
+python -m lab4_release cli teacher-decision --report-id r-1 --teacher-id t-1 --outcome no_issue --rationale ok --db <tmp>
+# → JSON решения (decision_id, report_id, teacher_id, outcome, rationale, created_at)
+
+python -m lab4_release cli backup --backup-path release.bak.db --db <tmp>
+# → {"backup": "release.bak.db"}
+python -m lab4_release cli restore --backup-path release.bak.db --db <tmp>
+# → {"restore": "<tmp>"}
+
+python -m lab4_release cli status nope --db <tmp>
+# → exit 1, stderr: {"code": "not_found", "message": ...}; traceback не печатается
+python -m lab4_release cli teacher-decision --report-id s1 --teacher-id t-1 --outcome policy_violation --db <tmp>
+# → exit 1, JSON-ошибка: rationale обязателен при policy_violation
+```
+
+Ошибки выводятся как JSON с полями `code`/`message` в stderr, без traceback; несуществующая команда → exit 1.
 
 ## Plugin API
 
-Заполняется после шага 6.7. Контракт: `analyze(Submission, AnalysisContext) -> AnalysisReport`; плагин регистрируется через `REGISTRY`/`register`, ошибающийся плагин изолирован collect-errors.
+Контракт плагина (DG-10):
+
+```python
+from typing import runtime_checkable, Protocol
+from lab1_intake.models import Submission, AnalysisContext, AnalysisReport
+
+@runtime_checkable
+class PluginProtocol(Protocol):
+    def analyze(self, submission: Submission, context: AnalysisContext) -> AnalysisReport: ...
+```
+
+Регистрация анализатора идёт через реестр ЛР 1 (без `if analyzer_id == ...` в сервисе):
+
+```python
+from lab1_intake.registry import register
+
+class MyPlugin:
+    def analyze(self, submission: Submission, context: AnalysisContext) -> AnalysisReport:
+        # анализ без eval/exec; возвращает AnalysisReport
+        return AnalysisReport(...)
+
+register("my-id", lambda: MyPlugin())
+```
+
+Обработка нескольких сдач с изоляцией ошибок — `analyze_all(submissions, context, plugin)` из `lab4_release.plugins`: возвращает `(reports: list[AnalysisReport], errors: list[Exception])`; исключение одного плагина не прерывает обработку остальных сдач. Тестовый `FailingPlugin(fail_on=..., error=...)` бросает `PermanentError`/`TransientError` на заданных сдачах и валидный отчёт — на остальных.
 
 ## Backup/restore
 
-Заполняется после шага 7.3. Планируемые операции: `backup(db_path, backup_path)` и `restore(backup_path, db_path)` с проверкой целостности SQLite после восстановления.
+Из `lab4_release.backup_restore` (только stdlib):
+
+- `backup(db_path, backup_path)` — копирует файл SQLite (`shutil.copy2`), создаёт родительские каталоги `backup_path`, поднимает `FileNotFoundError`, если источника нет.
+- `restore(backup_path, db_path)` — перед копированием проверяет копию через `PRAGMA integrity_check`; при неудаче поднимает `RecoveryError(code="integrity_check_failed")` и не перезаписывает целевой файл.
+- `check_integrity(db_path)` — возвращает `True`, если `PRAGMA integrity_check` = `ok`.
+
+CLI:
+
+```powershell
+python -m lab4_release cli backup --backup-path <путь-копии> --db <путь-БД>
+python -m lab4_release cli restore --backup-path <путь-копии> --db <путь-БД>
+```
 
 ## Допущения и ограничения
 
-- Все фикстуры синтетические; реальные работы студентов, токены и секреты в репозитории не хранятся.
-- Учебный прототип: безопасного исполнения кода нет, выводы анализатора ограничены рубрикой и основами (evidence), масштаб — локальный процесс с SQLite; не называть production-системой без проверки свойств надёжности.
-- Результаты измерений, сценарии отказов и протокол воспроизводимости будут добавлены в `REPORT.md` по мере выполнения Фаз 3–5.
+- Все фикстуры и замеры — синтетические; реальные работы студентов, токены, пароли и секреты в репозитории не хранятся; в сдачах код не исполняется (безопасного исполнения кода нет).
+- Локальный SQLite-процесс, один экземпляр CLI, модель доступа — локальный файловой системы; не называть учебный прототип production-системой без проверки свойств надёжности.
+- Выводы анализатора ограничены рубрикой и `evidence` (1-based строки исходного `text`/`code`); `score` ≠ вердикт о плагиате/ИИ-авторстве.
+- Углубление не выполнено: совместимость plugin API между версиями, миграция данных, durable очередь, outbox, canary-оценка не делались.
+- Результаты измерений, сценарии отказов и протокол воспроизводимости — в `REPORT.md`.
