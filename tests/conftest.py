@@ -158,3 +158,130 @@ def queue_limits():
         return {"concurrency": concurrency, "queue": queue}
 
     return _limits
+
+
+# ==== Фикстуры ЛР 4 ====
+
+@pytest.fixture
+def transient_error():
+    """Синтетическая transient-ошибка (импорт пакета отложён до вызова)."""
+
+    def _make(code: str = "TRANSIENT", message: str = "temporary failure"):
+        from lab4_release.errors import TransientError
+
+        return TransientError(code, message)
+
+    return _make
+
+
+@pytest.fixture
+def permanent_error():
+    """Синтетическая permanent-ошибка (импорт пакета отложён до вызова)."""
+
+    def _make(code: str = "PERMANENT", message: str = "invalid input"):
+        from lab4_release.errors import PermanentError
+
+        return PermanentError(code, message)
+
+    return _make
+
+
+@pytest.fixture
+def retry_config():
+    """Фабрика конфигурации повторов: retry_config(max_attempts=3) -> dict."""
+
+    def _config(
+        max_attempts: int = 3, backoff_base: float = 0.0, jitter_seed: int = 0
+    ) -> dict:
+        return {
+            "max_attempts": max_attempts,
+            "backoff_base": backoff_base,
+            "jitter_seed": jitter_seed,
+        }
+
+    return _config
+
+
+@pytest.fixture
+def lab4_job_factory():
+    """Фабрика будущих JobAttempt (импорт пакета отложён до вызова)."""
+
+    def _make(**overrides):
+        from lab4_release.models import JobAttempt
+        from lab3_executor.models import JobStatus
+
+        data = {
+            "attempt_id": "attempt-1",
+            "job_id": "job-1",
+            "attempt_no": 1,
+            "status": JobStatus.running,
+            "started_at": 1705312800.0,
+            "finished_at": None,
+            "duration_ms": 0,
+            "error_code": None,
+            "analyzer_version": "0.4.0",
+            "correlation_id": "corr-1",
+        }
+        data.update(overrides)
+        return JobAttempt(**data)
+
+    return _make
+
+
+@pytest.fixture
+def lab4_temp_db(tmp_path):
+    """Путь к временному файлу SQLite для журнала ЛР 4."""
+    return tmp_path / "release.db"
+
+
+@pytest.fixture
+def lab4_attempt_repo():
+    """Минимальный in-memory репозиторий на списке: add_attempt, list_attempts, update_attempt."""
+
+    def _factory():
+        from lab4_release.models import JobAttempt
+
+        class _Repo:
+            def __init__(self) -> None:
+                self._attempts: list[JobAttempt] = []
+
+            def add_attempt(self, attempt: JobAttempt) -> None:
+                self._attempts.append(attempt)
+
+            def list_attempts(self) -> list[JobAttempt]:
+                return list(self._attempts)
+
+            def update_attempt(self, attempt: JobAttempt) -> None:
+                for idx, existing in enumerate(self._attempts):
+                    if existing.attempt_id == attempt.attempt_id:
+                        self._attempts[idx] = attempt
+                        return
+                raise KeyError(f"попытка {attempt.attempt_id} не найдена")
+
+        return _Repo()
+
+    return _factory()
+
+
+@pytest.fixture
+def lab4_submission_factory():
+    """Синтетическая Submission (импорт пакета отложён до вызова)."""
+
+    def _make(**overrides):
+        from datetime import datetime
+
+        from lab1_intake.models import AiDeclaration, Submission
+
+        data = {
+            "submission_id": "sub-1",
+            "student_id": "student-1",
+            "assignment_id": "assign-1",
+            "timestamp": datetime(2026, 1, 15, 10, 0, 0),
+            "text": "print(1)",
+            "code": "print(1)",
+            "ai_declaration": AiDeclaration(used=False, description=None),
+        }
+        data.update(overrides)
+        return Submission(**data)
+
+    return _make
